@@ -1,0 +1,27 @@
+gesture_commander:
+  ros__parameters:
+    base_speed: 0.15
+    turn_angular: 0.90
+    turn_linear_ratio: 0.80
+    backward_ratio: 0.70
+    max_linear: 0.30
+    cmd_rate: 20.0
+    debounce_frames: 1
+    watchdog_timeout: 0.5
+    decel_time: 0.4
+    stop_hold: 0.3
+    conf_threshold: 0.5
+    estop_enabled: false
+    estop_distance: 0.35
+    mode: gesture
+fake_gesture_publisher:
+  ros__parameters:
+    sequence: "up,left,up,right,stop"
+    hold_sec: 2.0
+    loop: false
+    confidence: 0.9
+    rate: 15.0
+gesture_keyboard:
+  ros__parameters:
+    confidence: 0.9
+    rate: 15.0
