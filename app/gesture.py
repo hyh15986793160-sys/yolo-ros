@@ -26,6 +26,18 @@ class StableState:
     history: list[Optional[str]]
 
 
+def raw_state(gesture: Optional[str], confidence: float) -> StableState:
+    """不经稳定器：模型每帧判什么就输出什么。
+
+    用于①对比"抖动是模型给的还是稳定器给的"；②演示/录数据时想看原始逐帧结果。
+    代价是换手势瞬间新旧指令会闪，且单帧误检会直接变成指令。
+    """
+    cmd = GESTURE_COMMAND.get(gesture or "", IDLE)
+    if cmd == IDLE:
+        return StableState(None, IDLE, 0.0, 0, None, 0, [gesture])
+    return StableState(gesture, cmd, confidence, 0, gesture, 1, [gesture])
+
+
 class GestureStabilizer:
     def __init__(
         self,

@@ -234,6 +234,20 @@ class MainWindow(QMainWindow):
         self.calib_btn.clicked.connect(self._start_calibration)
         lr_row.addWidget(self.calib_btn)
         form.addRow("左右基准", lr_row)
+
+        self.stab_check = QCheckBox("启用稳定器（滑窗投票去抖）")
+        self.stab_check.setChecked(True)
+        self.stab_check.setToolTip(
+            "关闭后模型每帧判什么就输出什么，HUD 会标 STAB OFF。\n\n"
+            "· 开启：窗口内 3 票以上才切换指令，手抖和单帧误检不会变成指令，\n"
+            "   代价是反应慢 0.1~0.3 秒；低帧率下窗口会自动放大。\n"
+            "· 关闭：响应最快，但换手势瞬间会在新旧指令之间闪，漏检一帧就掉回 IDLE。\n\n"
+            "排查“指令一直出不来”时可以先关掉：关掉后正常，说明卡在等票\n"
+            "（帧率太低或左右在摇摆）；关掉后依然不出，问题在模型或画面朝向。\n"
+            "运行中可随时切换。"
+        )
+        self.stab_check.toggled.connect(self._on_stab_toggled)
+        form.addRow("", self.stab_check)
         col.addWidget(param_box)
         col.addWidget(param_box)
 
@@ -376,6 +390,14 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"左右基准：{label}")
         self._save_settings()
 
+    def _on_stab_toggled(self, checked: bool) -> None:
+        if self.worker is not None:
+            self.worker.set_runtime(stabilize=checked)
+        self.statusBar().showMessage(
+            "稳定器：开启（滑窗投票去抖）" if checked else "稳定器：关闭（逐帧直出）"
+        )
+        self._save_settings()
+
     # ---- 设置持久化：左右基准只跟机器/摄像头有关，存一次省得每次重选 ----
     def _load_settings(self) -> None:
         try:
@@ -388,12 +410,22 @@ class MainWindow(QMainWindow):
             self.lr_combo.blockSignals(True)
             self.lr_combo.setCurrentIndex(idx)
             self.lr_combo.blockSignals(False)
+        if isinstance(data.get("stabilize"), bool):
+            self.stab_check.blockSignals(True)
+            self.stab_check.setChecked(data["stabilize"])
+            self.stab_check.blockSignals(False)
 
     def _save_settings(self) -> None:
         try:
             SETTINGS_PATH.write_text(
-                json.dumps({"lr_mode": self.lr_combo.currentData()},
-                           ensure_ascii=False, indent=2),
+                json.dumps(
+                    {
+                        "lr_mode": self.lr_combo.currentData(),
+                        "stabilize": bool(self.stab_check.isChecked()),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
                 encoding="utf-8",
             )
         except Exception:  # noqa: BLE001 - 存不下不影响使用
@@ -491,6 +523,7 @@ class MainWindow(QMainWindow):
             record_csv=self.record_check.isChecked(),
             logs_dir=str(APP_DIR / "logs"),
             lr_mode=self.lr_combo.currentData(),
+            stabilize=self.stab_check.isChecked(),
         )
 
         self.worker = InferenceWorker(cfg)

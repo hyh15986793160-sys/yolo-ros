@@ -32,7 +32,7 @@ E:\miniconda\envs\yolo_env\python.exe app\main.py
 |---|---|
 | 模型 | 只扫描 `yolo/weights/weights/`（外部备份目录不进下拉框），默认选中 `best_yolov8s_640.pt`。启动时只读元数据，选中后才加载；类别不是 7 类手势的权重（如 COCO 的 `yolov8n.pt`）会被拒绝，避免误用 |
 | 视频源 | 上述三种来源 + 摄像头序号 |
-| 参数 | 置信度阈值、`imgsz`（320/416/640）、设备（CUDA/CPU）、按视频帧率播放、循环、记录 CSV、**左右基准（画面方向 / 我的左右，带「方向自检」）** |
+| 参数 | 置信度阈值、`imgsz`（320/416/640）、设备（CUDA/CPU）、按视频帧率播放、循环、记录 CSV、**左右基准（画面方向 / 我的左右，带「方向自检」）**、**稳定器开关** |
 | 画面 | 检测框 + 类别 + 置信度，右下角 FPS / 推理延迟 |
 | 识别结果 | 当前手势、稳定指令、置信度、稳定时长、候选票数、最近帧手势序列 |
 | 事件日志 | 启动、模型切换、错误、CSV 落盘路径 |
@@ -83,6 +83,16 @@ E:\miniconda\envs\yolo_env\python.exe app\main.py
 
 ## 稳定规则（默认值）
 
+稳定器可以在参数里**整体关掉**（「启用稳定器」复选框，默认开，运行中可切）：
+
+| 状态 | 行为 | HUD | 适用 |
+|---|---|---|---|
+| 开（默认） | 滑窗投票 + 冷却 + 急停保持，票不够不变指令 | — | 正常使用、演示 |
+| 关 | 模型每帧判什么就输出什么，不走任何投票/冷却 | `STAB OFF` / `no-stab` | 排查"指令出不来"、想看模型的原始逐帧反应 |
+
+关掉后响应最快，但换手势瞬间会在新旧指令之间闪，漏检一帧就直接掉回 `IDLE`；同一段测试视频跑 150 帧，开稳定器 `up` 占 54 帧（含保持期），关掉只剩 9 帧。所以它只用来做对比，不是"更好用"的模式。
+
+
 - 置信度阈值 0.5
 - 300 ms 滑窗内多数投票，连续 3 帧一致才切换指令
 - 切换冷却 300 ms
@@ -108,10 +118,10 @@ E:\miniconda\envs\yolo_env\python.exe app\main.py
 每帧一行，写到 `app/logs/session_YYYYmmdd_HHMMSS.csv`（该目录不入库）：
 
 ```
-stamp_ms, frame, source, raw_gesture, gesture, command, confidence, stable_ms, votes, latency_ms, lr_mode
+stamp_ms, frame, source, raw_gesture, gesture, command, confidence, stable_ms, votes, latency_ms, lr_mode, stabilize
 ```
 
-`raw_gesture` 是模型原始类别，`gesture` 是换算成当前左右基准后的类别（`intent` 模式下左右会与 `raw_gesture` 相反），`command` 是稳定器输出的指令，`lr_mode` 是该帧用的左右基准（`intent` / `image`）。可以用这张表统计指令分布、切换次数和抖动。
+`raw_gesture` 是模型原始类别，`gesture` 是换算成当前左右基准后的类别（`intent` 模式下左右会与 `raw_gesture` 相反），`command` 是稳定器输出的指令，`lr_mode` 是该帧用的左右基准（`intent` / `image`），`stabilize` 是该帧是否经过稳定器（1/0）。可以用这张表统计指令分布、切换次数和抖动。
 
 ## 已知限制
 
