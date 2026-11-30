@@ -1,0 +1,14 @@
+# 根 .gitignore 已覆盖 build/ install/ log/ __pycache__/ runs/ *.cache
+# 这里只补 ROS 2 专属产物，避免两处重复维护
+
+.colcon/
+*.bag
+*.db3
+*.mcap
+*.db3-journal
+bag_*/
+*.rej
+*.orig
+*.bak
+local_params.yaml
+*.rviz.autosave
