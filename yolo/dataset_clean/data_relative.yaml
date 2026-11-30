@@ -2,4 +2,6 @@ path: .
 train: images/train
 val: images/val
 nc: 7
-names: ['Down', 'Right', 'Left', 'Stop', 'Thumbs-Down', 'Thumbs-Up', 'Up']
+# 类别顺序必须与标注文件里的 class id 一致：id1=Left、id2=Right。
+# 曾经写成 'Right', 'Left'，导致按此 yaml 训出的权重的名字表左右相反。
+names: ['Down', 'Left', 'Right', 'Stop', 'Thumbs-Down', 'Thumbs-Up', 'Up']
