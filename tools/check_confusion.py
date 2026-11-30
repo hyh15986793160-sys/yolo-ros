@@ -3,7 +3,7 @@
 
 用法：
     python tools/check_confusion.py yolo/weights/weights/best_yolov8s_640.pt
-    python tools/check_confusion.py --imgsz 640 yolo/runs/lr_n_640/weights/best.pt
+    python tools/check_confusion.py --imgsz 640 yolo/weights/weights/best_yolov8n_640.pt
 """
 import argparse
 import sys

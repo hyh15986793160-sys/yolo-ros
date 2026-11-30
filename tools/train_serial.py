@@ -49,6 +49,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]      # 仓库根（yolo/）
 DS = ROOT / "yolo" / "dataset_clean"            # 数据集目录
 LOG_DIR = ROOT / "tools" / "logs"
+TRAIN_LOG = ROOT / "tools" / "train_log"        # runs/ 清空后留档的逐轮指标与参数
+DEPLOY_DIR = ROOT / "yolo" / "weights" / "weights"   # 训练产物复制后的部署目录
 
 EXPECT_NAMES = ["Down", "Left", "Right", "Stop", "Thumbs-Down", "Thumbs-Up", "Up"]
 
@@ -106,7 +108,14 @@ def run_name(job: dict, imgsz: int) -> str:
 
 
 def read_results(run_dir: Path) -> dict | None:
+    """读逐轮指标。
+
+    runs/ 清空后 results.csv 已抽到 tools/train_log/，这里做一次回退，
+    否则“已训完就跳过”的判断会失效，一不小心就重训两小时。
+    """
     f = run_dir / "results.csv"
+    if not f.is_file():
+        f = TRAIN_LOG / f"{run_dir.name}_results.csv"
     if not f.is_file():
         return None
     rows = []
@@ -311,6 +320,12 @@ def main() -> None:
         run_dir = ROOT / "runs" / name
         best = run_dir / "weights" / "best.pt"
         last = run_dir / "weights" / "last.pt"
+        # runs/ 只留骨架后，用部署目录里的同名副本判断“已训完”，避免误重训；
+        # 续训仍只认 runs/ 自己的 last.pt（连着优化器状态，复制出来的那份不能用）
+        if not best.is_file():
+            alt = DEPLOY_DIR / f"best_yolov8{job['tag']}_{args.imgsz}.pt"
+            if alt.is_file():
+                best = alt
         info0 = read_results(run_dir) or {}
         done = int(info0.get("epochs_done", 0) or 0)
         complete = done >= args.epochs      # 按实际跑完的轮数判断，best.pt 存在不代表训完

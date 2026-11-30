@@ -95,13 +95,13 @@ E:\miniconda\envs\yolo_env\python.exe tools\train_serial.py --force
 E:\miniconda\envs\yolo_env\python.exe tools\check_confusion.py --imgsz 416 yolo\weights\weights\best_yolov8s_640.pt
 ```
 
-|                  |   |                                                                                   |
-| ---------------- | - | --------------------------------------------------------------------------------- |
-| 产出：\`runs/lr\_<n | s | m>*640/weights/best.pt`、`tools/logs/train.log`、`tools/logs/train_summary\_*.md\`。 |
+产出：`runs/lr_{n,s,m}_640/`（权重、曲线、混淆矩阵）、`tools/logs/train.log`、`tools/logs/train_summary_*.md`。
+
+> `runs/` 里的权重与大图已清理（权重在 `yolo/weights/weights/`），只保留空的目录骨架；逐轮指标和训练参数已抽出到 `tools/train_log/`（`lr_{n,s,m}_640_results.csv` 每轮的 mAP/损失，`lr_{n,s,m}_640_args.yaml` 当次实际参数），想看训练曲线直接读这两个文件重画即可。
 
 ## 7. 权重位置
 
-训练产物已复制为 `yolo/weights/weights/best_yolov8{n,s,m}_640.pt` 与 `last_yolov8{n,s,m}_640.pt`（同时备份在 `手势课设资源/weights/`），md5 与 `runs/lr_{n,s,m}_640/weights/` 下的 `best.pt` / `last.pt` 一致。
+训练产物已复制为 `yolo/weights/weights/best_yolov8{n,s,m}_640.pt` 与 `last_yolov8{n,s,m}_640.pt`（同时备份在 `手势课设资源/weights/`）。`runs/lr_{n,s,m}_640/weights/` 下的原件已删除（md5 与之一致），`runs/` 只留空目录骨架。
 
 - `best_*`：各自最佳轮（n=99、s=100、m=87）的权重，**部署与演示用这个**。
 - `last_*`：第 100 轮结束时的权重，仅在最佳轮靠后、想对比“最后一轮有没有退化”时用；`best_yolov8s_640.pt` 与 `last_yolov8s_640.pt` 内容完全相同（s 的最佳轮就是第 100 轮）。
