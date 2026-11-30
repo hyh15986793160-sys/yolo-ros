@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+import json
+import time
+from collections import Counter
 
 from PyQt5.QtCore import QRect, Qt, QTimer
 from PyQt5.QtGui import QColor, QImage, QPainter, QTextOption
@@ -36,6 +39,7 @@ from worker import InferenceWorker, RunConfig
 APP_DIR = Path(__file__).resolve().parent
 REPO_ROOT = APP_DIR.parent
 VIDEO_DIR = REPO_ROOT / "video"
+SETTINGS_PATH = APP_DIR / "settings.json"
 
 CMD_STYLE = {
     "up": "#0F6E56",
@@ -84,6 +88,7 @@ class MainWindow(QMainWindow):
         self._pending: dict | None = None
         self._running = False
         self._paused = False
+        self._calib: dict | None = None   # 方向自检的采集状态
 
         self.setWindowTitle("手势识别可视化中转 · YOLO 稳定性测试")
         screen = QApplication.primaryScreen()
@@ -94,6 +99,7 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._load_models()
         self._refresh_video_info()
+        self._load_settings()
 
         self._ui_timer = QTimer(self)
         self._ui_timer.timeout.connect(self._apply_pending)
@@ -202,6 +208,33 @@ class MainWindow(QMainWindow):
         self.record_check = QCheckBox("记录 CSV")
         self.record_check.setChecked(True)
         form.addRow("", self.record_check)
+
+        lr_row = QHBoxLayout()
+        lr_row.setSpacing(6)
+        self.lr_combo = QComboBox()
+        self.lr_combo.addItem("画面方向（默认，不换算）", "image")
+        self.lr_combo.addItem("我的左右（左右对调 + 镜像预览）", "intent")
+        self.lr_combo.setToolTip(
+            "决定输出的 left/right 按谁的方向算。\n\n"
+            "· 画面方向：模型判什么就是什么。你指的画面左侧 → left。\n"
+            "   摄像头画面本来就“像照镜子”（我指左、画面里也朝左）时，用这个就对了。\n"
+            "· 我的左右：把模型输出的 Left/Right 对调，并把预览水平镜像。\n"
+            "   摄像头给的是真实方位（我指左、画面里朝右）时，用这个才不反。\n\n"
+            "拿不准就点右边的「方向自检」实测一次，结果会自动存下来。"
+        )
+        self.lr_combo.currentIndexChanged.connect(self._on_lr_changed)
+        lr_row.addWidget(self.lr_combo, 1)
+
+        self.calib_btn = QPushButton("方向自检")
+        self.calib_btn.setFixedWidth(84)
+        self.calib_btn.setToolTip(
+            "先点“开始”让画面跑起来，再点这里：按提示朝自己的左边指 3 秒，\n"
+            "工具会统计模型的判定并自动选好左右基准。"
+        )
+        self.calib_btn.clicked.connect(self._start_calibration)
+        lr_row.addWidget(self.calib_btn)
+        form.addRow("左右基准", lr_row)
+        col.addWidget(param_box)
         col.addWidget(param_box)
 
         result_box = QGroupBox("识别结果")
@@ -280,10 +313,8 @@ class MainWindow(QMainWindow):
             return False
 
     def _load_models(self) -> None:
-        files = scan_model_files(
-            REPO_ROOT / "yolo" / "weights" / "weights",
-            REPO_ROOT.parent / "weights",
-        )
+        # 只扫仓库内目录：外部备份目录（手势课设资源/weights）只作冷备份，不进下拉框
+        files = scan_model_files(REPO_ROOT / "yolo" / "weights" / "weights")
         self.model_combo.clear()
         for p in files:
             self.model_combo.addItem(p.name, str(p))
@@ -293,6 +324,17 @@ class MainWindow(QMainWindow):
         if not files:
             self.model_combo.addItem("未找到 .pt 权重", "")
             self.model_info.setText("把权重放到 yolo/weights/weights/ 后重启工具")
+            return
+
+        # 默认选部署权重（左右最准的 s@640），选不到就退到第一个 best_
+        idx = self.model_combo.findText("best_yolov8s_640.pt")
+        if idx < 0:
+            for i in range(self.model_combo.count()):
+                if self.model_combo.itemText(i).startswith("best_"):
+                    idx = i
+                    break
+        if idx > 0:
+            self.model_combo.setCurrentIndex(idx)
 
     def _refresh_video_info(self) -> None:
         files = list_videos(VIDEO_DIR)
@@ -323,6 +365,104 @@ class MainWindow(QMainWindow):
         if self.worker is not None:
             self.worker.set_runtime(imgsz=self.imgsz_combo.currentData())
 
+    def _on_lr_changed(self) -> None:
+        mode = self.lr_combo.currentData()
+        if self.worker is not None:
+            self.worker.set_runtime(lr_mode=mode)
+        label = {
+            "intent": "我的左右（对调 + 镜像预览）",
+            "image": "画面方向（原样）",
+        }.get(mode, str(mode))
+        self.statusBar().showMessage(f"左右基准：{label}")
+        self._save_settings()
+
+    # ---- 设置持久化：左右基准只跟机器/摄像头有关，存一次省得每次重选 ----
+    def _load_settings(self) -> None:
+        try:
+            data = json.loads(SETTINGS_PATH.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 - 首次运行、文件损坏都按默认值处理
+            return
+        mode = data.get("lr_mode")
+        idx = self.lr_combo.findData(mode)
+        if idx >= 0:
+            self.lr_combo.blockSignals(True)
+            self.lr_combo.setCurrentIndex(idx)
+            self.lr_combo.blockSignals(False)
+
+    def _save_settings(self) -> None:
+        try:
+            SETTINGS_PATH.write_text(
+                json.dumps({"lr_mode": self.lr_combo.currentData()},
+                           ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:  # noqa: BLE001 - 存不下不影响使用
+            pass
+
+    # ---- 方向自检：让用户朝自己的左边指 3 秒，看模型判成什么 ----
+    def _start_calibration(self) -> None:
+        if not self._running or self.worker is None:
+            QMessageBox.information(
+                self, "先开始识别",
+                "方向自检要读实时画面：请先点「开始」，让画面跑起来再点这里。",
+            )
+            return
+        self._calib = {"votes": Counter(), "end": time.monotonic() + 3.0}
+        self.calib_btn.setEnabled(False)
+        self.statusBar().showMessage("自检中：请朝你自己的左边指，保持 3 秒 …")
+        self.worker.log.emit("方向自检开始：请朝你自己的左边指，保持 3 秒")
+
+    def _tick_calibration(self, raw_gesture: str | None) -> None:
+        calib = self._calib
+        if not calib:
+            return
+        if raw_gesture in ("Left", "Right"):
+            calib["votes"][raw_gesture] += 1
+        remain = calib["end"] - time.monotonic()
+        if remain > 0:
+            self.statusBar().showMessage(
+                f"自检中：请朝自己的左边指，保持 … {remain:.1f}s"
+            )
+            return
+        self._finish_calibration()
+
+    def _finish_calibration(self) -> None:
+        calib, self._calib = self._calib, None
+        self.calib_btn.setEnabled(True)
+        votes = calib["votes"] if calib else Counter()
+        left, right = votes.get("Left", 0), votes.get("Right", 0)
+
+        if left + right < 3:
+            QMessageBox.warning(
+                self, "自检没采到数据",
+                f"3 秒内只识别到 {left + right} 帧左右手势。\n"
+                "请把手抬到画面中间、单独伸出手指再试一次。",
+            )
+            self.statusBar().showMessage("方向自检失败：样本不足")
+            return
+
+        if left >= right:
+            mode, verdict = "image", "画面方向（不换算）"
+            detail = (
+                f"你朝自己的左边指，模型 {left} 帧判成 Left、{right} 帧判成 Right。\n"
+                "说明摄像头画面本身就是“像照镜子”的：我指左、画面里也朝左。\n"
+                "维持「画面方向」，指令不会反。"
+            )
+        else:
+            mode, verdict = "intent", "我的左右（对调 + 镜像预览）"
+            detail = (
+                f"你朝自己的左边指，模型 {left} 帧判成 Left、{right} 帧判成 Right。\n"
+                "说明摄像头给的是真实方位：我指左、画面里朝右，直接输出会反。\n"
+                "已切到「我的左右」，把 Left/Right 对调并把预览镜像，视角更顺手。"
+            )
+
+        idx = self.lr_combo.findData(mode)
+        if idx >= 0:
+            self.lr_combo.setCurrentIndex(idx)
+            self._on_lr_changed()   # 索引没变时 currentIndexChanged 不触发，这里补一次确保生效
+        QMessageBox.information(self, "方向自检结果", f"{detail}\n\n当前基准：{verdict}（已保存）")
+        self.statusBar().showMessage(f"方向自检完成：{verdict}")
+
     def _start(self) -> None:
         if self._running:
             return
@@ -350,6 +490,7 @@ class MainWindow(QMainWindow):
             realtime=self.realtime_check.isChecked(),
             record_csv=self.record_check.isChecked(),
             logs_dir=str(APP_DIR / "logs"),
+            lr_mode=self.lr_combo.currentData(),
         )
 
         self.worker = InferenceWorker(cfg)
@@ -383,6 +524,9 @@ class MainWindow(QMainWindow):
             self.worker.stop()
             self.statusBar().showMessage("正在停止 ...")
             self.stop_btn.setEnabled(False)
+        if self._calib:                      # 自检中途停止：丢弃采集，恢复按钮
+            self._calib = None
+            self.calib_btn.setEnabled(True)
 
     def _on_model_ready(self, info: dict) -> None:
         classes = info.get("classes") or []
@@ -397,6 +541,8 @@ class MainWindow(QMainWindow):
 
     def _on_frame(self, data: dict) -> None:
         self._pending = data
+        if self._calib:
+            self._tick_calibration(data.get("raw_gesture"))
 
     def _apply_pending(self) -> None:
         data = self._pending
