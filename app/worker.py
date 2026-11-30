@@ -157,6 +157,7 @@ class InferenceWorker(QThread):
 
             stabilizer = GestureStabilizer()
             stabilizer.reset(int(time.time() * 1000))
+            tuned_window = stabilizer.window_ms
 
             frame_idx = 0
             fps_ema: Optional[float] = None
@@ -199,6 +200,17 @@ class InferenceWorker(QThread):
 
                 now_ms = int(time.time() * 1000)
                 state = stabilizer.update(gesture, raw_conf, now_ms)
+
+                # 低帧率下窗口会被自动放大（否则 300ms 装不下 3 帧，永远凑不齐票），
+                # 只在窗口真正变化时打一行日志，避免刷屏。
+                tinfo = stabilizer.tune_info()
+                if tinfo["window_ms"] != tuned_window:
+                    tuned_window = tinfo["window_ms"]
+                    if tuned_window > 300:
+                        self.log.emit(
+                            f"帧率偏低（{tinfo['fps']:.1f} fps）：稳定器窗口 "
+                            f"300→{tuned_window}ms，票数 {tinfo['agree']}/{tinfo['capacity']}"
+                        )
 
                 now = time.perf_counter()
                 if last_t is not None:
