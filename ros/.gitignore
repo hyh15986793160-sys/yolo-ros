@@ -2,6 +2,10 @@
 # 这里只补 ROS 2 专属产物，避免两处重复维护
 
 .colcon/
+
+# 第三方底盘模型包：不入库（含自身 .git，直接 add 会变成空 gitlink）
+src/limo_ros2/
+
 *.bag
 *.db3
 *.mcap

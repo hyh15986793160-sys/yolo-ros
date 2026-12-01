@@ -1,9 +1,10 @@
 """手势指令节点：订阅 /gesture，看门狗 + 线性减速 + stop 保持，发布 /cmd_vel。
 
-契约对齐 yolo-ros/ros/INTERFACE.md v1.1：
+契约对齐 yolo-ros/ros/INTERFACE.md：
 - command 枚举：up / down / left / right / stop / idle
-- 识别端已完成 3 帧消抖与 300ms 冷却，本节点默认不再重复消抖
-- 接收端保护：0.5s 无消息 -> 减速停车；stop 至少保持 stop_hold
+- 识别端已完成消抖，本节点默认不再重复（debounce_frames=1）
+- 接收端保护：0.5s 无消息 -> 线性减速停车
+- seq 只在同一会话内单调；超过 seq_reset_timeout 无消息视为对端重启，重置计数
 """
 import math
 
@@ -38,6 +39,8 @@ class GestureCommander(Node):
         self.decel_time = float(p('decel_time', 0.40).value)
         self.stop_hold = float(p('stop_hold', 0.30).value)
         self.conf_threshold = float(p('conf_threshold', 0.50).value)
+        self.expect_schema = int(p('schema_version', 1).value)
+        self.seq_reset_timeout = float(p('seq_reset_timeout', 2.0).value)
         self.estop_enabled = bool(p('estop_enabled', False).value)
         self.estop_distance = float(p('estop_distance', 0.35).value)
         self.mode = str(p('mode', 'gesture').value)
@@ -68,9 +71,11 @@ class GestureCommander(Node):
         self.create_timer(1.0 / cmd_rate, self.on_timer)
 
         self.get_logger().info(
-            'base=%.2f turn=%.2f debounce=%d watchdog=%.2fs decel=%.2fs hold=%.2fs'
+            'base=%.2f turn=%.2f debounce=%d watchdog=%.2fs decel=%.2fs hold=%.2fs '
+            'schema=%d seq_reset=%.1fs'
             % (self.base_speed, self.turn_angular, self.debounce_frames,
-               self.watchdog_timeout, self.decel_time, self.stop_hold))
+               self.watchdog_timeout, self.decel_time, self.stop_hold,
+               self.expect_schema, self.seq_reset_timeout))
 
     def drop(self):
         self.dropped += 1
@@ -78,6 +83,21 @@ class GestureCommander(Node):
 
     def on_gesture(self, msg):
         now = self.get_clock().now()
+
+        # 对端重启检测：长时间没消息后 seq 会从 0 重新开始，必须先重置
+        if self.last_stamp is not None:
+            gap = (now - self.last_stamp).nanoseconds / 1e9
+            if gap > self.seq_reset_timeout:
+                self.get_logger().info(
+                    '%.1fs 无消息，视为识别端重启，重置 seq 计数' % gap)
+                self.last_seq = -1
+
+        schema = int(msg.schema_version)
+        if schema not in (0, self.expect_schema):
+            self.get_logger().warn(
+                '协议版本 %d 与实现 %d 不一致，请核对 INTERFACE.md'
+                % (schema, self.expect_schema), throttle_duration_sec=10.0)
+
         cmd = msg.command.strip().lower()
         conf = float(msg.confidence)
         seq = int(msg.seq)

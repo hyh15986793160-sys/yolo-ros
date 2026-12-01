@@ -16,7 +16,7 @@ from PyQt5.QtCore import QThread, pyqtSignal
 from PyQt5.QtGui import QImage
 
 from detector import GestureDetector, GESTURE_COMMAND
-from gesture import GestureStabilizer
+from gesture import GestureStabilizer, raw_state
 from sources import CameraSource, VideoFolderSource
 
 CMD_COLORS = {
@@ -47,6 +47,8 @@ class RunConfig:
     # 左右基准：image=按画面方向（默认，不换算）；intent=按“我的左右”（Left/Right 对调 + 镜像预览）
     # 到底该用哪个取决于摄像头/素材的朝向，用界面上的「方向自检」实测一次再定。
     lr_mode: str = "image"
+    # 稳定器开关：True=投票去抖（正常使用）；False=逐帧直出（对比/排障用）
+    stabilize: bool = True
 
 
 class InferenceWorker(QThread):
@@ -65,6 +67,7 @@ class InferenceWorker(QThread):
         self.imgsz = cfg.imgsz
         self.lr_mode = cfg.lr_mode
         self.intent = False   # 是否按“我的左右”理解（预览镜像 + Left/Right 互换语义）
+        self.stabilize = cfg.stabilize
 
     def stop(self) -> None:
         self._stop.set()
@@ -77,6 +80,7 @@ class InferenceWorker(QThread):
         conf: Optional[float] = None,
         imgsz: Optional[int] = None,
         lr_mode: Optional[str] = None,
+        stabilize: Optional[bool] = None,
     ) -> None:
         if conf is not None:
             self.conf = float(conf)
@@ -85,6 +89,8 @@ class InferenceWorker(QThread):
         if lr_mode is not None:
             self.lr_mode = str(lr_mode)
             self._apply_lr_mode()
+        if stabilize is not None:
+            self.stabilize = bool(stabilize)
 
     def _apply_lr_mode(self) -> None:
         """解析左右基准。
@@ -131,6 +137,10 @@ class InferenceWorker(QThread):
                 "左右基准：" + ("我的左右（Left/Right 对调，预览镜像）"
                               if self.intent else "画面方向（原样，不换算）")
             )
+            self.log.emit(
+                "稳定器：" + ("开启（滑窗投票，低帧率自动放宽窗口）"
+                             if self.stabilize else "关闭（逐帧直出，模型判什么就是什么）")
+            )
 
             if cfg.record_csv:
                 logs = Path(cfg.logs_dir or "logs")
@@ -151,17 +161,20 @@ class InferenceWorker(QThread):
                         "votes",
                         "latency_ms",
                         "lr_mode",
+                        "stabilize",
                     ]
                 )
                 self.log.emit(f"CSV 记录：{csv_path}")
 
             stabilizer = GestureStabilizer()
             stabilizer.reset(int(time.time() * 1000))
+            tuned_window = stabilizer.window_ms
 
             frame_idx = 0
             fps_ema: Optional[float] = None
             last_t: Optional[float] = None
             last_cmd = ""
+            last_cmd_log = -10**9
             source_name = getattr(source, "current_name", "")
 
             while not self._stop.is_set():
@@ -198,7 +211,22 @@ class InferenceWorker(QThread):
                     gesture = "Right" if gesture == "Left" else "Left"
 
                 now_ms = int(time.time() * 1000)
-                state = stabilizer.update(gesture, raw_conf, now_ms)
+                if self.stabilize:
+                    state = stabilizer.update(gesture, raw_conf, now_ms)
+
+                    # 低帧率下窗口会被自动放大（否则 300ms 装不下 3 帧，永远凑不齐票），
+                    # 只在窗口真正变化时打一行日志，避免刷屏。
+                    tinfo = stabilizer.tune_info()
+                    if tinfo["window_ms"] != tuned_window:
+                        tuned_window = tinfo["window_ms"]
+                        if tuned_window > 300:
+                            self.log.emit(
+                                f"帧率偏低（{tinfo['fps']:.1f} fps）：稳定器窗口 "
+                                f"300→{tuned_window}ms，票数 {tinfo['agree']}/{tinfo['capacity']}"
+                            )
+                else:
+                    # 稳定器关闭：逐帧直出，帧率/投票都不再限制指令
+                    state = raw_state(gesture, raw_conf)
 
                 now = time.perf_counter()
                 if last_t is not None:
@@ -210,6 +238,7 @@ class InferenceWorker(QThread):
                     frame.copy(), dets, top, state, fps_ema, latency,
                     detector.info.name,
                     mirror_display=self.intent, intent=self.intent,
+                    stabilize=self.stabilize,
                 )
                 h, w, _ = annotated.shape
                 rgb = cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB)
@@ -237,13 +266,16 @@ class InferenceWorker(QThread):
                 )
 
                 if state.command != last_cmd:
-                    if state.command != "idle":
-                        self.log.emit(
-                            f"指令 → {state.command.upper()}（{state.gesture} "
-                            f"{state.confidence:.2f}）"
-                        )
-                    else:
-                        self.log.emit("指令 → IDLE（无有效手势）")
+                    # 关掉稳定器后指令会逐帧跳，日志限流到 400ms 一条，避免刷屏
+                    if self.stabilize or now_ms - last_cmd_log >= 400:
+                        if state.command != "idle":
+                            self.log.emit(
+                                f"指令 → {state.command.upper()}（{state.gesture} "
+                                f"{state.confidence:.2f}）"
+                            )
+                        else:
+                            self.log.emit("指令 → IDLE（无有效手势）")
+                        last_cmd_log = now_ms
                     last_cmd = state.command
 
                 if writer is not None:
@@ -260,6 +292,7 @@ class InferenceWorker(QThread):
                             state.votes,
                             f"{latency:.1f}",
                             "intent" if self.intent else "image",
+                            int(self.stabilize),
                         ]
                     )
                     if frame_idx % 30 == 0:
@@ -293,6 +326,7 @@ class InferenceWorker(QThread):
         model_name: str,
         mirror_display: bool = False,
         intent: bool = False,
+        stabilize: bool = True,
     ) -> np.ndarray:
         """在原始帧上画框，再整体水平翻转成“自拍预览”。
 
@@ -334,7 +368,8 @@ class InferenceWorker(QThread):
         hud_lines = [
             f"FPS {fps or 0:4.1f} | {latency:4.1f} ms | {state.command.upper()}",
             f"{model_name} | LR {'INTENT' if intent else 'IMAGE'}"
-            + (" | MIRROR" if mirror_display else ""),
+            + (" | MIRROR" if mirror_display else "")
+            + ("" if stabilize else " | STAB OFF"),
         ]
         w_img = frame.shape[1]
         scale = 0.52
@@ -362,7 +397,7 @@ class InferenceWorker(QThread):
             text = (
                 f"CMD {state.command.upper()}  "
                 f"{state.gesture} {state.confidence:.2f}  "
-                f"stable {state.stable_ms / 1000.0:.1f}s"
+                + (f"stable {state.stable_ms / 1000.0:.1f}s" if stabilize else "no-stab")
             )
         else:
             text = "CMD IDLE  waiting for gesture"
