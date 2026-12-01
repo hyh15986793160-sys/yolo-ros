@@ -1,2 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# 批处理必须保持 CRLF，否则 cmd.exe 解析 goto/label 会出错
+*.bat text eol=crlf
+*.cmd text eol=crlf

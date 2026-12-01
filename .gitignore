@@ -7,9 +7,14 @@
 *.cache
 
 # ============================================================
-# YOLO 训练输出（runs/detect/train* 下的权重、曲线、混淆矩阵）
+# YOLO 训练输出（runs/ 下的权重、曲线、混淆矩阵、results.csv）
+# 目录骨架保留（.gitkeep 占位），里面的产物一律不入库：
+# 权重已在 yolo/weights/weights/，逐轮指标见 tools/train_log/
 # ============================================================
-runs/
+runs/**
+!runs/.gitkeep
+!runs/*/
+!runs/*/.gitkeep
 
 # ============================================================
 # Python
@@ -25,12 +30,14 @@ __pycache__/
 build/
 install/
 log/
+logs/
 *.egg-info/
 
 # ============================================================
 # 可视化工具运行产物（每次会话生成一个 CSV）
 # ============================================================
 app/logs/
+app/settings.json
 
 # ============================================================
 # 系统 / 编辑器
@@ -56,12 +63,18 @@ desktop.ini
 yolo/dataset_clean/*.pt
 yolo/dataset_clean/data.yaml
 
+# 训练起点的 COCO 基座权重（yolo/yolov8n.pt、yolov8s.pt，各 6/22MB）
+# ultralytics 会按名字自动下载，不必入库
+yolo/yolov8n.pt
+yolo/yolov8s.pt
+yolo/yolov8m.pt
+
 # ============================================================
 # 本地训练权重（best.pt / last.pt 各 50MB）
 # 入库会让每次 push 都要上传近 100MB，长时间占用上行且容易被代理中断，
 # 故不入库，改用网盘 / GitHub Release 分发。
 # 队友拿到后放进 yolo/weights/weights/ 即可，app 启动会自动扫描到。
-# 已入库的权重（best_42.pt 等）不受影响；确需收录新权重时用：
+# 确需收录某个权重时用：
 #   git add -f yolo/weights/weights/xxx.pt
 # ============================================================
 yolo/weights/weights/*.pt

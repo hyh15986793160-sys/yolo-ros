@@ -44,6 +44,9 @@ class RunConfig:
     realtime: bool = True
     record_csv: bool = True
     logs_dir: str = ""
+    # 左右基准：image=按画面方向（默认，不换算）；intent=按“我的左右”（Left/Right 对调 + 镜像预览）
+    # 到底该用哪个取决于摄像头/素材的朝向，用界面上的「方向自检」实测一次再定。
+    lr_mode: str = "image"
 
 
 class InferenceWorker(QThread):
@@ -60,6 +63,8 @@ class InferenceWorker(QThread):
         self._paused = False
         self.conf = cfg.conf
         self.imgsz = cfg.imgsz
+        self.lr_mode = cfg.lr_mode
+        self.intent = False   # 是否按“我的左右”理解（预览镜像 + Left/Right 互换语义）
 
     def stop(self) -> None:
         self._stop.set()
@@ -67,11 +72,29 @@ class InferenceWorker(QThread):
     def set_paused(self, paused: bool) -> None:
         self._paused = paused
 
-    def set_runtime(self, conf: Optional[float] = None, imgsz: Optional[int] = None) -> None:
+    def set_runtime(
+        self,
+        conf: Optional[float] = None,
+        imgsz: Optional[int] = None,
+        lr_mode: Optional[str] = None,
+    ) -> None:
         if conf is not None:
             self.conf = float(conf)
         if imgsz is not None:
             self.imgsz = int(imgsz)
+        if lr_mode is not None:
+            self.lr_mode = str(lr_mode)
+            self._apply_lr_mode()
+
+    def _apply_lr_mode(self) -> None:
+        """解析左右基准。
+
+        不猜摄像头朝向——有的摄像头给的是“像照镜子”的画面（我指左，画面里也朝左），
+        有的给的是真实方位（我指左，画面里朝右）。用界面上的「方向自检」实测决定，
+        所以这里只认用户显式选的值，默认 image（原样，不做任何换算）。
+        """
+        mode = (self.lr_mode or "image").lower()
+        self.intent = mode == "intent"
 
     def run(self) -> None:
         cfg = self.cfg
@@ -103,6 +126,11 @@ class InferenceWorker(QThread):
                     cfg.video_dir, loop=cfg.loop, only=cfg.video_name or None
                 )
             self.log.emit(f"视频源就绪：{source.describe()}")
+            self._apply_lr_mode()
+            self.log.emit(
+                "左右基准：" + ("我的左右（Left/Right 对调，预览镜像）"
+                              if self.intent else "画面方向（原样，不换算）")
+            )
 
             if cfg.record_csv:
                 logs = Path(cfg.logs_dir or "logs")
@@ -122,6 +150,7 @@ class InferenceWorker(QThread):
                         "stable_ms",
                         "votes",
                         "latency_ms",
+                        "lr_mode",
                     ]
                 )
                 self.log.emit(f"CSV 记录：{csv_path}")
@@ -161,8 +190,15 @@ class InferenceWorker(QThread):
                 raw_gesture = top.gesture if top else None
                 raw_conf = top.confidence if top else 0.0
 
+                # 摄像头是“人对着镜头”：你朝自己的左指，画面里是朝右。
+                # 推理仍用原始像素（模型按画面方向训练，翻转会掉点），
+                # 只在语义层把 Left/Right 换成“我的左右”，预览再翻给用户看。
+                gesture = raw_gesture
+                if self.intent and gesture in ("Left", "Right"):
+                    gesture = "Right" if gesture == "Left" else "Left"
+
                 now_ms = int(time.time() * 1000)
-                state = stabilizer.update(raw_gesture, raw_conf, now_ms)
+                state = stabilizer.update(gesture, raw_conf, now_ms)
 
                 now = time.perf_counter()
                 if last_t is not None:
@@ -171,7 +207,9 @@ class InferenceWorker(QThread):
                 last_t = now
 
                 annotated = self._annotate(
-                    frame.copy(), dets, top, state, fps_ema, latency, detector.info.name
+                    frame.copy(), dets, top, state, fps_ema, latency,
+                    detector.info.name,
+                    mirror_display=self.intent, intent=self.intent,
                 )
                 h, w, _ = annotated.shape
                 rgb = cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB)
@@ -221,6 +259,7 @@ class InferenceWorker(QThread):
                             state.stable_ms,
                             state.votes,
                             f"{latency:.1f}",
+                            "intent" if self.intent else "image",
                         ]
                     )
                     if frame_idx % 30 == 0:
@@ -252,11 +291,26 @@ class InferenceWorker(QThread):
         fps: Optional[float],
         latency: float,
         model_name: str,
+        mirror_display: bool = False,
+        intent: bool = False,
     ) -> np.ndarray:
+        """在原始帧上画框，再整体水平翻转成“自拍预览”。
+
+        翻转必须在画框之后、写字之前：框跟着画面一起翻（坐标做 x' = w - x），
+        文字重新按翻转后的坐标绘制，否则字会变成镜像反字。
+        """
         color = CMD_COLORS.get(state.command, (150, 150, 150))
+        frame = cv2.flip(frame, 1) if mirror_display else frame
+        w_img = frame.shape[1]
+
+        def to_display(xyxy):
+            x1, y1, x2, y2 = xyxy
+            if mirror_display:
+                return (w_img - x2, y1, w_img - x1, y2)
+            return (x1, y1, x2, y2)
 
         for d in dets:
-            x1, y1, x2, y2 = [int(v) for v in d.xyxy]
+            x1, y1, x2, y2 = [int(v) for v in to_display(d.xyxy)]
             is_top = top is not None and d is top
             dc = CMD_COLORS.get(GESTURE_COMMAND.get(d.gesture or "", ""), (180, 180, 180))
             cv2.rectangle(frame, (x1, y1), (x2, y2), dc, 3 if is_top else 1)
@@ -277,25 +331,50 @@ class InferenceWorker(QThread):
                 cv2.LINE_AA,
             )
 
-        hud = f"FPS {fps or 0:4.1f} | {latency:4.1f} ms | {model_name} | {state.command.upper()}"
-        cv2.rectangle(frame, (8, 8), (8 + 11 * len(hud), 34), (30, 30, 30), -1)
-        cv2.putText(
-            frame, hud, (14, 27), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
-            (240, 240, 240), 1, cv2.LINE_AA,
+        hud_lines = [
+            f"FPS {fps or 0:4.1f} | {latency:4.1f} ms | {state.command.upper()}",
+            f"{model_name} | LR {'INTENT' if intent else 'IMAGE'}"
+            + (" | MIRROR" if mirror_display else ""),
+        ]
+        w_img = frame.shape[1]
+        scale = 0.52
+        widest = max(
+            cv2.getTextSize(t, cv2.FONT_HERSHEY_SIMPLEX, scale, 1)[0][0]
+            for t in hud_lines
         )
+        if widest > w_img - 28:                      # 窄画面上按比例缩字号，避免被裁掉
+            scale = max(0.30, scale * (w_img - 28) / widest)
+        line_h = cv2.getTextSize("Ag", cv2.FONT_HERSHEY_SIMPLEX, scale, 1)[0][1] + 6
+        cv2.rectangle(
+            frame, (8, 8), (18 + int(widest * scale / 0.52), 12 + line_h * len(hud_lines)),
+            (30, 30, 30), -1,
+        )
+        for i, t in enumerate(hud_lines):
+            cv2.putText(
+                frame, t, (14, 12 + line_h * (i + 1) - 6),
+                cv2.FONT_HERSHEY_SIMPLEX, scale, (240, 240, 240), 1, cv2.LINE_AA,
+            )
 
         h, w = frame.shape[:2]
-        cv2.rectangle(frame, (0, h - 54), (w, h), color, -1)
+        bar_h = max(34, int(h * 0.13))
+        cv2.rectangle(frame, (0, h - bar_h), (w, h), color, -1)
         if state.command != "idle":
             text = (
-                f"CMD  {state.command.upper()}   "
-                f"{state.gesture} {state.confidence:.2f}   "
+                f"CMD {state.command.upper()}  "
+                f"{state.gesture} {state.confidence:.2f}  "
                 f"stable {state.stable_ms / 1000.0:.1f}s"
             )
         else:
-            text = "CMD  IDLE   waiting for gesture"
+            text = "CMD IDLE  waiting for gesture"
+        if intent and state.gesture in ("Left", "Right"):
+            model_said = "Right" if state.gesture == "Left" else "Left"
+            text += f"  (model saw {model_said})"
+        bscale = 0.68
+        tw = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, bscale, 2)[0][0]
+        if tw > w - 32:
+            bscale = max(0.34, bscale * (w - 32) / tw)
         cv2.putText(
-            frame, text, (16, h - 18), cv2.FONT_HERSHEY_SIMPLEX, 0.72,
-            (20, 20, 20), 2, cv2.LINE_AA,
+            frame, text, (16, h - int(bar_h * 0.32)), cv2.FONT_HERSHEY_SIMPLEX,
+            bscale, (20, 20, 20), 2, cv2.LINE_AA,
         )
         return frame
