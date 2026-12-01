@@ -11,6 +11,8 @@ gesture_commander:
     decel_time: 0.4
     stop_hold: 0.3
     conf_threshold: 0.5
+    schema_version: 1
+    seq_reset_timeout: 2.0
     estop_enabled: false
     estop_distance: 0.35
     mode: gesture
