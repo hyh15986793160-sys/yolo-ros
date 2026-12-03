@@ -23,5 +23,7 @@ setup(
         'gesture_commander = limo_gesture_car.gesture_commander:main',
         'fake_gesture_publisher = limo_gesture_car.fake_gesture_publisher:main',
         'gesture_keyboard = limo_gesture_car.gesture_keyboard:main',
+        'csv_replay = limo_gesture_car.csv_replay:main',
+        'gesture_bridge = limo_gesture_car.gesture_bridge:main',
     ]},
 )

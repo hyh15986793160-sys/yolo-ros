@@ -1,5 +1,4 @@
-"""键盘标签工具：手打 forward/backward/left/right，按 10Hz 发到 /gesture。
-等同于一个"人手版"的手势检测节点，用来在没有 YOLO 时驱动小车。"""
+"""键盘指令工具：手打 up/down/left/right/stop，按 15 Hz 发布到 /gesture。"""
 import threading
 
 import rclpy
@@ -27,9 +26,10 @@ ALIAS = {
     'l': 'left', 'left': 'left',
     'r': 'right', 'right': 'right',
 }
-GESTURE = {'up': 'Thumbs-Up', 'down': 'Thumbs-Down', 'left': 'Left',
-           'right': 'Right', 'stop': 'Stop', 'idle': ''}
-MOTIONS = ('forward', 'backward', 'left', 'right')
+GESTURE = {
+    'up': 'Thumbs-Up', 'down': 'Thumbs-Down', 'left': 'Left',
+    'right': 'Right', 'stop': 'Stop', 'idle': '',
+}
 
 
 class GestureKeyboard(Node):
@@ -37,13 +37,15 @@ class GestureKeyboard(Node):
     def __init__(self):
         super().__init__('gesture_keyboard')
         self.confidence = float(self.declare_parameter('confidence', 0.9).value)
-        rate = float(self.declare_parameter('rate', 10.0).value)
+        self.rate = float(self.declare_parameter('rate', 15.0).value)
+        self.schema = int(self.declare_parameter('schema_version', 1).value)
+
         self.pub = self.create_publisher(Gesture, '/gesture', 10)
         self.label = None
         self.deadline = None
         self.seq_no = 0
-        self.create_timer(1.0 / rate, self.tick)
-        self.get_logger().info('键盘标签工具就绪，发布到 /gesture')
+        self.create_timer(1.0 / self.rate, self.tick)
+        self.get_logger().info('键盘工具就绪，%.0fHz 发布到 /gesture' % self.rate)
 
     def set_command(self, line):
         line = line.strip().lower()
@@ -54,6 +56,7 @@ class GestureKeyboard(Node):
 
         parts = line.split()
         name = parts[0]
+
         if name in ('o', 'off', 'idle'):
             self.label = None
             self.deadline = None
@@ -68,7 +71,7 @@ class GestureKeyboard(Node):
 
         label = ALIAS.get(name)
         if label is None:
-            print('  未知标签: %s（可用 f/b/l/r/s/q）' % name)
+            print('  未知指令: %s（可用 f/b/l/r/s/o/q）' % name)
             return True
 
         seconds = None
@@ -102,9 +105,10 @@ class GestureKeyboard(Node):
         msg = Gesture()
         msg.header.stamp = now.to_msg()
         msg.header.frame_id = 'camera'
+        msg.schema_version = self.schema
         msg.seq = self.seq_no
-        msg.command = self.label
         msg.gesture = GESTURE.get(self.label, '')
+        msg.command = self.label
         msg.confidence = self.confidence
         msg.stable_ms = 0
         msg.model_id = 'keyboard'
